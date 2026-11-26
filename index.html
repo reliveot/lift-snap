@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>舉高手機自拍｜互動式上肢復健訓練 V3.1</title>
+  <title>舉高手機自拍｜互動式上肢復健訓練 V3.2</title>
   <style>
     :root {
       --bg-cream: #FAF6F0;
@@ -1012,7 +1012,7 @@
       </div>
 
       <div class="start-hero-title">
-        <span class="header-badge">穩定即拍照 × 三軸數據紀錄 V3.1</span>
+        <span class="header-badge">穩定即拍照 × 三軸數據紀錄 V3.2</span>
         <h1>舉高手機自拍訓練</h1>
       </div>
 
@@ -1383,7 +1383,8 @@
       totalRounds: 3,
       holdTargetSec: 3,
       soundOn: true,
-      restDurationSec: 4.5
+      prepDurationSec: 2.0,
+      restDurationSec: 3.0
     };
 
     const THRESH = {
@@ -1396,6 +1397,7 @@
     const state = {
       isRunning: false,
       stage: "IDLE",
+      prepRemainSec: 0,
       round: 1,
       holdAccumSec: 0,
       roundElapsedSec: 0,
@@ -2030,10 +2032,11 @@
 
         c.save();
         if (CONFIG.maskStyle === "crown") {
-          const cw = faceW * 0.72;
-          const ch = cw * 0.52;
+          const cw = faceW * 0.74;
+          const ch = cw * 0.50;
           const cx = ex;
-          const cy = Math.max(ch * 0.7, topY - ch * 0.15);
+          const faceH = b.h * h;
+          const cy = Math.max(ch * 0.65, ey - faceH * 0.66);
           c.translate(cx, cy);
           c.fillStyle = "#FBBF24";
           c.strokeStyle = "#B45309";
@@ -2075,7 +2078,8 @@
         } else if (CONFIG.maskStyle === "bunny") {
           const earW = faceW * 0.18;
           const earH = faceW * 0.65;
-          const cy = Math.max(earH * 0.6, topY);
+          const faceH = b.h * h;
+          const cy = Math.max(earH * 0.55, ey - faceH * 0.45);
           [-faceW * 0.22, faceW * 0.22].forEach((offsetX, i) => {
             c.save();
             c.translate(ex + offsetX, cy);
@@ -2477,7 +2481,23 @@
         forceImmediate: false
       };
 
-      if (state.stage === "LIFTING") {
+      if (state.stage === "PREPARING") {
+        state.prepRemainSec -= dt;
+        const remain = Math.max(0, state.prepRemainSec);
+        nextUi.cardClass = "train-bottom-card state-resting";
+        nextUi.stageTag = `第 ${state.round} 次 • 準備舉起（${remain.toFixed(1)}s）`;
+        nextUi.mainInst = "請慢慢把手機舉高到喜歡的位置...";
+        nextUi.timerShow = false;
+        state.blockerReason = `起始舉起緩衝中（剩餘 ${remain.toFixed(1)} 秒）`;
+
+        if (state.prepRemainSec <= 0) {
+          state.stage = "LIFTING";
+          nextUi.cardClass = "train-bottom-card";
+          nextUi.stageTag = `第 ${state.round} 次 • 舉高穩住`;
+          nextUi.mainInst = state.guideHint;
+          nextUi.forceImmediate = true;
+        }
+      } else if (state.stage === "LIFTING") {
         state.roundElapsedSec += dt;
 
         // 舉到位且手停下來穩住的瞬間，直接進入連續讀秒
@@ -2540,49 +2560,49 @@
             } else {
               state.stage = "RESTING";
               state.restRemainSec = CONFIG.restDurationSec;
-              state.restMovedEnough = false;
               state.restStartPitch = state.smoothPitchDeg;
               nextUi.cardClass = "train-bottom-card state-resting";
               nextUi.stageTag = `第 ${state.round} 次完成 • 放下休息`;
-              nextUi.mainInst = "請把手機放低到胸前休息一下";
+              nextUi.mainInst = "放下手機休息一下（或倒數 3 秒自動繼續）";
               nextUi.timerText = `休息倒數 ${CONFIG.restDurationSec.toFixed(1)} 秒`;
               nextUi.forceImmediate = true;
-              speak(`拍照成功！完成第 ${state.round} 次，請慢慢把手機放下來休息`, true);
+              speak(`拍照成功！完成第 ${state.round} 次，請把手機放下來休息`, true);
             }
           }
         }
       } else if (state.stage === "RESTING") {
         state.restRemainSec -= dt;
+        const elapsedRest = CONFIG.restDurationSec - state.restRemainSec;
+        const waitMore = Math.max(0, state.restRemainSec);
         nextUi.cardClass = "train-bottom-card state-resting";
         nextUi.timerShow = true;
         nextUi.timerColor = "#3B7EA1";
-
-        const pitchDiff = (state.restStartPitch !== null && state.pitchDeg !== null)
-          ? Math.abs(state.smoothPitchDeg - state.restStartPitch) : 0;
-        if (pitchDiff > 20 || (state.smoothGyroMag !== null && state.smoothGyroMag > 28)) {
-          state.restMovedEnough = true;
-        }
-
-        const waitMore = Math.max(0, state.restRemainSec);
         nextUi.stageTag = `第 ${state.round} 次完成 • 放下休息`;
+        nextUi.mainInst = "放下手機休息一下（或倒數結束自動繼續）";
         nextUi.timerText = `休息倒數 ${waitMore.toFixed(1)} 秒`;
 
-        if (waitMore > 0) {
-          nextUi.mainInst = "請把手機放低到胸前休息一下";
-          state.blockerReason = `休息緩衝中（剩餘 ${waitMore.toFixed(1)} 秒）`;
-        } else if (!state.restMovedEnough && waitMore > -2.5) {
-          nextUi.mainInst = "請稍微放下手機再重新舉起喔！";
-          state.blockerReason = "等待放下動作重置";
-        } else {
+        // 兩個條件滿足「其中一個」就進入下一輪：
+        // 1. 倒數 3 秒時間到
+        // 2. 已稍微休息滿 1.2 秒且偵測到手機明顯往後/往下放低（角度變化 > 20°）
+        const pitchDiff = (state.restStartPitch !== null && state.pitchDeg !== null)
+          ? Math.abs(state.smoothPitchDeg - state.restStartPitch) : 0;
+        const loweredEarly = elapsedRest >= 1.2 && pitchDiff > 20;
+
+        state.blockerReason = loweredEarly
+          ? "已偵測到放下手機，進入下一輪"
+          : `休息倒數中（剩餘 ${waitMore.toFixed(1)} 秒，或放下手機即繼續）`;
+
+        if (waitMore <= 0 || loweredEarly) {
           state.round++;
-          state.stage = "LIFTING";
+          state.stage = "PREPARING";
+          state.prepRemainSec = CONFIG.prepDurationSec;
           state.holdAccumSec = 0;
           state.roundElapsedSec = 0;
           state.faceCenterHistory = [];
           el.roundPill.textContent = `第 ${state.round} 次 / 共 ${CONFIG.totalRounds} 次`;
-          nextUi.cardClass = "train-bottom-card";
-          nextUi.stageTag = `第 ${state.round} 次 • 舉高穩住`;
-          nextUi.mainInst = "準備好囉，請再次把手機舉起來穩住！";
+          nextUi.cardClass = "train-bottom-card state-resting";
+          nextUi.stageTag = `第 ${state.round} 次 • 準備舉起`;
+          nextUi.mainInst = "準備好囉，請再次把手機舉起來！";
           nextUi.timerShow = false;
           nextUi.forceImmediate = true;
           speak(`準備好囉，開始第 ${state.round} 次，請把手機舉起來！`, true);
@@ -2642,7 +2662,8 @@
       if (!camOk) return;
 
       state.isRunning = true;
-      state.stage = "LIFTING";
+      state.stage = "PREPARING";
+      state.prepRemainSec = CONFIG.prepDurationSec;
       state.round = 1;
       state.holdAccumSec = 0;
       state.roundElapsedSec = 0;

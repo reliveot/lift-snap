@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>舉高手機自拍｜互動式上肢復健訓練 V3.2</title>
+  <title>舉高手機自拍｜互動式上肢復健訓練 V3.3</title>
   <style>
     :root {
       --bg-cream: #FAF6F0;
@@ -1012,7 +1012,7 @@
       </div>
 
       <div class="start-hero-title">
-        <span class="header-badge">穩定即拍照 × 三軸數據紀錄 V3.2</span>
+        <span class="header-badge">穩定即拍照 × 三軸數據紀錄 V3.3</span>
         <h1>舉高手機自拍訓練</h1>
       </div>
 
@@ -1718,11 +1718,14 @@
       }
     }
 
+    let lastOrientTime = 0;
+    let lastOrientAngles = null;
+
     function handleDeviceOrientation(e) {
+      const now = performance.now();
       if (typeof e.alpha === "number") {
         state.rawAlpha = e.alpha;
         if (state.baseAlpha === null) {
-          // 一按開始收到第一筆方向資料即自動鎖定正前方基準，無需 3 秒倒數遮罩
           state.baseAlpha = e.alpha;
           state.relYawDeg = 0;
         } else {
@@ -1732,28 +1735,72 @@
           state.relYawDeg = state.relYawDeg * 0.75 + diff * 0.25;
         }
       }
+
+      // 若 iPhone 僅提供 DeviceOrientation (beta/gamma) 而無 DeviceMotion，自動作為角度與角速度備援
+      if (typeof e.beta === "number" && typeof e.gamma === "number") {
+        const motionDead = (now - state.sensorLastTimestamp) > 1000;
+        if (motionDead) {
+          state.sensorLastTimestamp = now;
+          state.sensorEventCount++;
+
+          const fallbackPitch = Math.max(-90, Math.min(90, e.beta - 90));
+          const fallbackRoll = Math.max(-90, Math.min(90, e.gamma));
+          state.pitchDeg = fallbackPitch;
+          state.smoothPitchDeg = state.smoothPitchDeg * 0.8 + fallbackPitch * 0.2;
+          state.rollDeg = fallbackRoll;
+          state.smoothRollDeg = state.smoothRollDeg * 0.8 + fallbackRoll * 0.2;
+
+          if (lastOrientAngles && lastOrientTime > 0) {
+            const dtSec = Math.max(0.016, (now - lastOrientTime) / 1000);
+            const dA = Math.abs((e.alpha || 0) - lastOrientAngles.a);
+            const dB = Math.abs(e.beta - lastOrientAngles.b);
+            const dG = Math.abs(e.gamma - lastOrientAngles.g);
+            const estMag = Math.sqrt(Math.min(dA, 360 - dA) ** 2 + dB ** 2 + dG ** 2) / dtSec;
+            state.rawGyroMag = estMag;
+            state.gyroHistory.push(estMag);
+            if (state.gyroHistory.length > 12) state.gyroHistory.shift();
+            state.smoothGyroMag = state.gyroHistory.reduce((s, v) => s + v, 0) / state.gyroHistory.length;
+          }
+          lastOrientAngles = { a: e.alpha || 0, b: e.beta, g: e.gamma };
+          lastOrientTime = now;
+        }
+      }
     }
 
-    async function requestAndBindSensors() {
-      if (!state.sensorSupported) {
-        state.sensorPermitted = "不支援";
-        return;
-      }
-      try {
-        if (typeof DeviceMotionEvent.requestPermission === "function") {
-          const res = await DeviceMotionEvent.requestPermission();
-          state.sensorPermitted = (res === "granted") ? "已允許" : "被拒絕";
-        } else {
+    function requestAndBindSensorsSync() {
+      // iOS 13+ Safari 規定必須在使用者點擊事件的第一時間（任何 await 之前）同步呼叫 requestPermission
+      const needMotionReq = typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function";
+      const needOrientReq = typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function";
+
+      if (!needMotionReq && !needOrientReq) {
+        if ("DeviceMotionEvent" in window || "DeviceOrientationEvent" in window) {
           state.sensorPermitted = "自動允許";
+          window.addEventListener("devicemotion", handleDeviceMotion, { passive: true });
+          window.addEventListener("deviceorientation", handleDeviceOrientation, { passive: true });
+        } else {
+          state.sensorPermitted = "不支援";
         }
-      } catch (e) {
-        state.sensorPermitted = "請求失敗";
+        return Promise.resolve();
       }
 
-      if (state.sensorPermitted === "已允許" || state.sensorPermitted === "自動允許") {
-        window.addEventListener("devicemotion", handleDeviceMotion);
-        window.addEventListener("deviceorientation", handleDeviceOrientation);
+      const promises = [];
+      if (needMotionReq) {
+        promises.push(DeviceMotionEvent.requestPermission().catch(err => "err:" + (err?.name || "denied")));
       }
+      if (needOrientReq) {
+        promises.push(DeviceOrientationEvent.requestPermission().catch(err => "err:" + (err?.name || "denied")));
+      }
+
+      return Promise.all(promises).then(results => {
+        const granted = results.some(r => r === "granted");
+        if (granted) {
+          state.sensorPermitted = "已允許";
+          window.addEventListener("devicemotion", handleDeviceMotion, { passive: true });
+          window.addEventListener("deviceorientation", handleDeviceOrientation, { passive: true });
+        } else {
+          state.sensorPermitted = window.isSecureContext ? ("被拒絕(" + results.join(",") + ")") : "需HTTPS網址";
+        }
+      });
     }
 
     setInterval(() => {
@@ -1920,17 +1967,19 @@
       }
 
       if (!sensorAlive) {
-        if (faceMovePass && useFace) {
+        // 無感測器時的視覺畫面穩定備援（例如直接用檔案開啟非 HTTPS 網址時仍可正常練習拍照）
+        const camReady = el.video.readyState >= 2 && el.video.videoWidth > 0;
+        if (camReady && (!useFace || faceMovePass)) {
           state.isStable = true;
-          state.stabilityReason = "視覺穩定（無陀螺儀）";
-          el.stStabilityBar.style.width = "88%";
+          state.stabilityReason = window.isSecureContext ? "純畫面備援（未授權感測器）" : "純畫面備援（非HTTPS環境）";
+          el.stStabilityBar.style.width = "85%";
           el.stStabilityBar.style.background = "#4ADE80";
-          return "穩定（純視覺）";
+          return "穩定（畫面模式）";
         }
         state.isStable = false;
-        state.stabilityReason = "感測器無資料";
-        el.stStabilityBar.style.width = "0%";
-        return "無感測資料";
+        state.stabilityReason = "等待畫面穩定";
+        el.stStabilityBar.style.width = "20%";
+        return "移動中";
       }
 
       el.stStabilityBar.style.width = meterPct + "%";
@@ -2652,12 +2701,13 @@
       el.screens[name].classList.add("active");
     }
 
-    // 按下開始拍照：直接進相機畫面，自動抓當下方向為正前方，絕不跳黑底 3 秒倒數嚇人
+    // 按下開始拍照：第一時間同步向 iOS Safari 請求動作與方向權限（不可放在 await 之後）
     async function handleStartTraining() {
+      const sensorPromise = requestAndBindSensorsSync();
       const m = getCurrentMode();
       switchScreen("train");
+      await sensorPromise;
       await requestWakeLock();
-      await requestAndBindSensors();
       const camOk = await startCamera();
       if (!camOk) return;
 
